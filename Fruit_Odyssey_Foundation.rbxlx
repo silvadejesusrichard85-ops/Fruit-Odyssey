@@ -1,0 +1,442 @@
+<?xml version='1.0' encoding='utf-8'?>
+<roblox version="4"><Item class="Workspace" referent="RBX8ffcb7fc25e6498d"><Properties><string name="Name">Workspace</string></Properties></Item><Item class="ReplicatedStorage" referent="RBX0934f1d0b6b74384"><Properties><string name="Name">ReplicatedStorage</string></Properties></Item><Item class="ServerScriptService" referent="RBX85745ad97686405c"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX8177354004034171"><Properties><string name="Name">FruitOdysseyBootstrap</string><ProtectedString name="Source">-- Fruit Odyssey | Foundation build 0.1
+-- Server-authoritative prototype. All progression and ability requests are validated here.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+local DataStoreService = game:GetService("DataStoreService")
+local PathfindingService = game:GetService("PathfindingService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+
+local CONFIG = {
+    DataStoreName = "FruitOdyssey_PlayerData_v1",
+    LockSeconds = 180,
+    SaveAttempts = 5,
+    AutosaveSeconds = 60,
+    AbilityCooldown = 4,
+    MaxAbilityDistance = 90,
+}
+
+Workspace.StreamingEnabled = true
+Workspace.StreamingMinRadius = 64
+Workspace.StreamingTargetRadius = 256
+Lighting.ClockTime = 16
+Lighting.Brightness = 2
+Lighting.EnvironmentDiffuseScale = 0.35
+Lighting.EnvironmentSpecularScale = 0.5
+
+local function getOrCreate(parent, className, name)
+    local obj = parent:FindFirstChild(name)
+    if not obj then
+        obj = Instance.new(className)
+        obj.Name = name
+        obj.Parent = parent
+    end
+    return obj
+end
+
+local remotes = getOrCreate(ReplicatedStorage, "Folder", "FruitOdysseyRemotes")
+local abilityRequest = getOrCreate(remotes, "RemoteEvent", "AbilityRequest")
+local stateUpdate = getOrCreate(remotes, "RemoteEvent", "StateUpdate")
+local bossUpdate = getOrCreate(remotes, "RemoteEvent", "BossUpdate")
+
+local world = getOrCreate(Workspace, "Folder", "FruitOdysseyWorld")
+local function makePart(parent, name, size, position, color, material)
+    local p = Instance.new("Part")
+    p.Name = name
+    p.Size = size
+    p.Position = position
+    p.Anchored = true
+    p.TopSurface = Enum.SurfaceType.Smooth
+    p.BottomSurface = Enum.SurfaceType.Smooth
+    p.Color = color
+    p.Material = material or Enum.Material.SmoothPlastic
+    p.Parent = parent
+    return p
+end
+
+if not world:FindFirstChild("MainIsland") then
+    local island = Instance.new("Folder")
+    island.Name = "MainIsland"
+    island.Parent = world
+    makePart(island, "IslandBase", Vector3.new(260, 12, 260), Vector3.new(0, -8, 0), Color3.fromRGB(75, 139, 93), Enum.Material.Grass)
+    makePart(island, "CentralPlaza", Vector3.new(54, 2, 54), Vector3.new(0, -1, 0), Color3.fromRGB(178, 161, 119), Enum.Material.Sand)
+    makePart(island, "Dock", Vector3.new(54, 3, 18), Vector3.new(0, -2, 130), Color3.fromRGB(112, 79, 52), Enum.Material.WoodPlanks)
+    for i = 1, 12 do
+        local x = math.cos(i * math.pi / 6) * 90
+        local z = math.sin(i * math.pi / 6) * 90
+        makePart(island, "PalmRock_" .. i, Vector3.new(18, 12, 18), Vector3.new(x, -2, z), Color3.fromRGB(88, 123, 82), Enum.Material.Rock)
+    end
+end
+
+local dimension = getOrCreate(world, "Folder", "AetherwakeDimension")
+if not dimension:FindFirstChild("DimensionFloor") then
+    makePart(dimension, "DimensionFloor", Vector3.new(360, 14, 360), Vector3.new(0, -8, 1200), Color3.fromRGB(53, 57, 103), Enum.Material.Slate)
+    makePart(dimension, "DimensionSanctum", Vector3.new(90, 3, 90), Vector3.new(0, 1, 1200), Color3.fromRGB(105, 91, 153), Enum.Material.Neon)
+    for i = 1, 18 do
+        local angle = i * math.pi / 9
+        local x, z = math.cos(angle) * 125, math.sin(angle) * 125
+        local pillar = makePart(dimension, "VoidPillar_" .. i, Vector3.new(10, 54 + (i % 3) * 12, 10), Vector3.new(x, 15, 1200 + z), Color3.fromRGB(79, 79, 135), Enum.Material.Basalt)
+    end
+end
+
+local portal = world:FindFirstChild("AetherwakePortal")
+if not portal then
+    portal = makePart(world, "AetherwakePortal", Vector3.new(12, 18, 3), Vector3.new(0, 8, 30), Color3.fromRGB(105, 220, 255), Enum.Material.Neon)
+    portal.Transparency = 0.18
+    portal.CanCollide = false
+    local prompt = Instance.new("ProximityPrompt")
+    prompt.ActionText = "Entrar"
+    prompt.ObjectText = "Portal para Aetherwake"
+    prompt.HoldDuration = 1
+    prompt.MaxActivationDistance = 12
+    prompt.Parent = portal
+    prompt.Triggered:Connect(function(player)
+        local character = player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if root then root.CFrame = CFrame.new(0, 8, 1200) end
+    end)
+end
+
+-- Seeded, reproducible ruin layout for this server instance.
+local ruinFolder = getOrCreate(dimension, "Folder", "SeededRuin")
+if #ruinFolder:GetChildren() == 0 then
+    local seed = math.floor(os.time() / 3600) + game.PlaceId
+    local rng = Random.new(seed)
+    for i = 1, 22 do
+        local x = rng:NextInteger(-70, 70)
+        local z = rng:NextInteger(-70, 70)
+        local height = rng:NextInteger(8, 28)
+        makePart(ruinFolder, "RuinWall_" .. i, Vector3.new(rng:NextInteger(8, 20), height, 5),
+            Vector3.new(x, height / 2, 1200 + z), Color3.fromRGB(103, 96, 124), Enum.Material.Cobblestone)
+    end
+    local chest = makePart(ruinFolder, "RuinCache", Vector3.new(5, 4, 5), Vector3.new(0, 3, 1200), Color3.fromRGB(196, 145, 58), Enum.Material.Metal)
+    chest:SetAttribute("LootTable", "Aetherwake_Ruin_Common")
+end
+
+local store = DataStoreService:GetDataStore(CONFIG.DataStoreName)
+local sessions = {}
+local cooldowns = {}
+
+local function defaultData()
+    return {Version = 1, Level = 1, XP = 0, Coins = 0, Fragments = 0, Inventory = {}, EquippedFruit = "Tideglass", LockId = "", LockUntil = 0}
+end
+
+local function updateWithRetry(key, transform)
+    local lastError
+    for attempt = 1, CONFIG.SaveAttempts do
+        local ok, result = pcall(function()
+            return store:UpdateAsync(key, transform)
+        end)
+        if ok then return true, result end
+        lastError = result
+        if attempt &lt; CONFIG.SaveAttempts then
+            local backoff = math.min(16, 2 ^ (attempt - 1))
+            task.wait(backoff + math.random() * 0.5)
+        end
+    end
+    return false, lastError
+end
+
+local function loadPlayer(player)
+    local key = "Player_" .. player.UserId
+    local lockId = game.JobId .. ":" .. HttpService:GenerateGUID(false)
+    local now = os.time()
+    local ok, data = updateWithRetry(key, function(old)
+        old = (type(old) == "table") and old or defaultData()
+        if old.LockId and old.LockId ~= "" and old.LockId ~= lockId and (old.LockUntil or 0) &gt; now then
+            return nil
+        end
+        old.LockId = lockId
+        old.LockUntil = now + CONFIG.LockSeconds
+        return old
+    end)
+    if not ok or type(data) ~= "table" or data.LockId ~= lockId then
+        player:Kick("Seus dados estão ocupados em outro servidor. Tente novamente em instantes.")
+        return
+    end
+    sessions[player] = {Data = data, LockId = lockId, Key = key, LastSave = os.clock()}
+    stateUpdate:FireClient(player, {Level = data.Level, XP = data.XP, Coins = data.Coins, Fragments = data.Fragments, Fruit = data.EquippedFruit})
+end
+
+local function savePlayer(player, releaseLock)
+    local session = sessions[player]
+    if not session then return end
+    local snapshot = session.Data
+    local lockId = session.LockId
+    local ok = updateWithRetry(session.Key, function(old)
+        if type(old) ~= "table" or old.LockId ~= lockId then return nil end
+        local saved = table.clone(snapshot)
+        if releaseLock then
+            saved.LockId = ""
+            saved.LockUntil = 0
+        else
+            saved.LockId = lockId
+            saved.LockUntil = os.time() + CONFIG.LockSeconds
+        end
+        return saved
+    end)
+    if ok then session.LastSave = os.clock() end
+end
+
+Players.PlayerAdded:Connect(loadPlayer)
+Players.PlayerRemoving:Connect(function(player)
+    savePlayer(player, true)
+    sessions[player] = nil
+    cooldowns[player] = nil
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(CONFIG.AutosaveSeconds)
+        for player, session in pairs(sessions) do
+            if player.Parent == Players then
+                savePlayer(player, false)
+                session.Data.LockUntil = os.time() + CONFIG.LockSeconds
+            end
+        end
+    end
+end)
+
+game:BindToClose(function()
+    for player in pairs(sessions) do savePlayer(player, true) end
+end)
+
+-- Fruit skill: server checks ownership, cooldown, character state and target range.
+abilityRequest.OnServerEvent:Connect(function(player, actionName, targetPosition)
+    if actionName ~= "TideBurst" then return end
+    local session = sessions[player]
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not session or not root or not humanoid or humanoid.Health &lt;= 0 then return end
+    if session.Data.EquippedFruit ~= "Tideglass" then return end
+    if typeof(targetPosition) ~= "Vector3" then return end
+    if (targetPosition - root.Position).Magnitude &gt; CONFIG.MaxAbilityDistance then return end
+    local now = os.clock()
+    cooldowns[player] = cooldowns[player] or {}
+    if cooldowns[player].TideBurst and now - cooldowns[player].TideBurst &lt; CONFIG.AbilityCooldown then return end
+    cooldowns[player].TideBurst = now
+    local orb = Instance.new("Part")
+    orb.Name = "TideBurstVFX"
+    orb.Shape = Enum.PartType.Ball
+    orb.Size = Vector3.new(8, 8, 8)
+    orb.Material = Enum.Material.Neon
+    orb.Color = Color3.fromRGB(76, 210, 255)
+    orb.Transparency = 0.25
+    orb.Anchored = true
+    orb.CanCollide = false
+    orb.Position = targetPosition
+    orb.Parent = Workspace
+    for _, part in ipairs(Workspace:GetPartBoundsInRadius(targetPosition, 12)) do
+        local model = part:FindFirstAncestorOfClass("Model")
+        local enemyHumanoid = model and model:FindFirstChildOfClass("Humanoid")
+        if enemyHumanoid and model:GetAttribute("FruitOdysseyEnemy") == true then
+            enemyHumanoid:TakeDamage(22)
+        end
+    end
+    task.delay(0.35, function() if orb.Parent then orb:Destroy() end end)
+end)
+
+local function spawnEnemy(name, position, color, health, damage, speed)
+    local model = Instance.new("Model")
+    model.Name = name
+    model:SetAttribute("FruitOdysseyEnemy", true)
+    model.Parent = world
+    local root = Instance.new("Part")
+    root.Name = "HumanoidRootPart"
+    root.Size = Vector3.new(4, 5, 3)
+    root.Position = position
+    root.Color = color
+    root.Material = Enum.Material.Neon
+    root.Parent = model
+    local head = Instance.new("Part")
+    head.Name = "Head"
+    head.Size = Vector3.new(3, 2, 3)
+    head.Position = position + Vector3.new(0, 3.5, 0)
+    head.Color = color:Lerp(Color3.new(1, 1, 1), 0.25)
+    head.Parent = model
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0, weld.Part1, weld.Parent = root, head, root
+    local hum = Instance.new("Humanoid")
+    hum.MaxHealth, hum.Health, hum.WalkSpeed = health, health, speed
+    hum.Parent = model
+    model.PrimaryPart = root
+    hum.Died:Connect(function()
+        local drop = Instance.new("Part")
+        drop.Name = name .. "_Essence"
+        drop.Size = Vector3.new(2, 2, 2)
+        drop.Position = root.Position + Vector3.new(0, 2, 0)
+        drop.Anchored = true
+        drop.Material = Enum.Material.Neon
+        drop.Color = color
+        drop:SetAttribute("ItemId", name .. "_Essence")
+        drop.Parent = world
+        task.delay(30, function() if drop.Parent then drop:Destroy() end end)
+        task.delay(4, function() if model.Parent then model:Destroy() end end)
+    end)
+    task.spawn(function()
+        while model.Parent and hum.Health &gt; 0 do
+            local nearest, distance
+            for _, player in ipairs(Players:GetPlayers()) do
+                local char = player.Character
+                local target = char and char:FindFirstChild("HumanoidRootPart")
+                local targetHum = char and char:FindFirstChildOfClass("Humanoid")
+                if target and targetHum and targetHum.Health &gt; 0 then
+                    local d = (target.Position - root.Position).Magnitude
+                    if d &lt; 90 and (not distance or d &lt; distance) then nearest, distance = target, d end
+                end
+            end
+            if nearest then
+                local path = PathfindingService:CreatePath({AgentRadius = 2, AgentHeight = 6, AgentCanJump = true})
+                local ok = pcall(function() path:ComputeAsync(root.Position, nearest.Position) end)
+                if ok and path.Status == Enum.PathStatus.Success then
+                    for _, waypoint in ipairs(path:GetWaypoints()) do
+                        if not model.Parent or hum.Health &lt;= 0 then break end
+                        if waypoint.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+                        hum:MoveTo(waypoint.Position)
+                        hum.MoveToFinished:Wait()
+                        if (nearest.Position - root.Position).Magnitude &lt; 6 then
+                            local targetHum = nearest.Parent and nearest.Parent:FindFirstChildOfClass("Humanoid")
+                            if targetHum then targetHum:TakeDamage(damage) end
+                            break
+                        end
+                    end
+                end
+            end
+            task.wait(1.1)
+        end
+    end)
+    return model
+end
+
+spawnEnemy("BrineWisp", Vector3.new(35, 5, 20), Color3.fromRGB(68, 210, 220), 70, 8, 11)
+spawnEnemy("CoralStalker", Vector3.new(-42, 5, 10), Color3.fromRGB(225, 112, 91), 110, 12, 14)
+spawnEnemy("GaleManta", Vector3.new(10, 5, -55), Color3.fromRGB(157, 129, 240), 90, 10, 18)
+
+-- Boss encounter prototype with telegraphed area attack and phase transition.
+local boss = spawnEnemy("AbyssalRegent", Vector3.new(0, 7, 1200), Color3.fromRGB(190, 95, 255), 1800, 24, 12)
+boss:SetAttribute("Boss", true)
+local bossHumanoid = boss:FindFirstChildOfClass("Humanoid")
+bossHumanoid.HealthChanged:Connect(function(hp)
+    local phase = hp &lt;= 600 and 3 or (hp &lt;= 1200 and 2 or 1)
+    boss:SetAttribute("Phase", phase)
+    bossUpdate:FireAllClients({Name = "Regente Abissal", Health = hp, MaxHealth = 1800, Phase = phase})
+end)
+task.spawn(function()
+    while boss.Parent and bossHumanoid.Health &gt; 0 do
+        task.wait(8)
+        if boss.Parent and bossHumanoid.Health &gt; 0 then
+            local targetPlayer, targetRoot, nearestDistance
+            for _, player in ipairs(Players:GetPlayers()) do
+                local char = player.Character
+                local r = char and char:FindFirstChild("HumanoidRootPart")
+                if r then
+                    local d = (r.Position - boss.PrimaryPart.Position).Magnitude
+                    if d &lt; 100 and (not nearestDistance or d &lt; nearestDistance) then
+                        targetPlayer, targetRoot, nearestDistance = player, r, d
+                    end
+                end
+            end
+            if targetRoot then
+                local warning = Instance.new("Part")
+                warning.Name = "BossTelegraph"
+                warning.Shape = Enum.PartType.Cylinder
+                warning.Size = Vector3.new(0.25, 24, 24)
+                warning.CFrame = CFrame.new(targetRoot.Position.X, targetRoot.Position.Y - 2.5, targetRoot.Position.Z) * CFrame.Angles(0, 0, math.rad(90))
+                warning.Anchored = true
+                warning.CanCollide = false
+                warning.Material = Enum.Material.Neon
+                warning.Color = Color3.fromRGB(255, 80, 120)
+                warning.Transparency = 0.35
+                warning.Parent = Workspace
+                task.wait(1.6)
+                if warning.Parent then warning:Destroy() end
+                for _, player in ipairs(Players:GetPlayers()) do
+                    local char = player.Character
+                    local r = char and char:FindFirstChild("HumanoidRootPart")
+                    local h = char and char:FindFirstChildOfClass("Humanoid")
+                    if r and h and (r.Position - targetRoot.Position).Magnitude &lt; 12 then h:TakeDamage(35) end
+                end
+            end
+        end
+    end
+end)
+
+print("[Fruit Odyssey] Foundation initialized. Validate DataStores in a published test experience before production.")
+</ProtectedString><bool name="Disabled">false</bool></Properties></Item></Item><Item class="StarterPlayer" referent="RBX986940a38d2c4f7a"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBX8069f12a6d2b46af"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBXe433f5808c2d484f"><Properties><string name="Name">FruitOdysseyHUD</string><ProtectedString name="Source">-- Fruit Odyssey | Client HUD
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local remotes = ReplicatedStorage:WaitForChild("FruitOdysseyRemotes")
+local abilityRequest = remotes:WaitForChild("AbilityRequest")
+local stateUpdate = remotes:WaitForChild("StateUpdate")
+local bossUpdate = remotes:WaitForChild("BossUpdate")
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "FruitOdysseyHUD"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function label(name, size, position, text, parent)
+    local l = Instance.new("TextLabel")
+    l.Name = name
+    l.Size = size
+    l.Position = position
+    l.BackgroundColor3 = Color3.fromRGB(17, 24, 40)
+    l.BackgroundTransparency = 0.15
+    l.TextColor3 = Color3.fromRGB(240, 245, 255)
+    l.Font = Enum.Font.GothamBold
+    l.TextScaled = true
+    l.Text = text
+    l.Parent = parent
+    return l
+end
+
+local stats = label("Stats", UDim2.fromOffset(250, 54), UDim2.fromOffset(16, 16), "Nível 1 | XP 0 | Moedas 0", gui)
+local bossPanel = Instance.new("Frame")
+bossPanel.Name = "BossBar"
+bossPanel.Size = UDim2.fromOffset(360, 48)
+bossPanel.Position = UDim2.new(0.5, -180, 0, 18)
+bossPanel.BackgroundColor3 = Color3.fromRGB(22, 16, 35)
+bossPanel.Visible = false
+bossPanel.Parent = gui
+local bossName = label("BossName", UDim2.new(1, 0, 0, 22), UDim2.fromOffset(0, 0), "Regente Abissal", bossPanel)
+local barBack = Instance.new("Frame")
+barBack.Size = UDim2.new(1, -12, 0, 14)
+barBack.Position = UDim2.fromOffset(6, 28)
+barBack.BackgroundColor3 = Color3.fromRGB(65, 48, 70)
+barBack.Parent = bossPanel
+local bar = Instance.new("Frame")
+bar.Size = UDim2.fromScale(1, 1)
+bar.BackgroundColor3 = Color3.fromRGB(174, 76, 224)
+bar.Parent = barBack
+
+stateUpdate.OnClientEvent:Connect(function(data)
+    stats.Text = ("Nível %d | XP %d | Moedas %d | Fragmentos %d"):format(data.Level or 1, data.XP or 0, data.Coins or 0, data.Fragments or 0)
+end)
+
+bossUpdate.OnClientEvent:Connect(function(data)
+    bossPanel.Visible = (data.Health or 0) &gt; 0
+    bossName.Text = ("%s  •  Fase %d"):format(data.Name or "Chefe", data.Phase or 1)
+    bar.Size = UDim2.fromScale(math.clamp((data.Health or 0) / math.max(1, data.MaxHealth or 1), 0, 1), 1)
+end)
+
+local function castTideBurst()
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local mouse = player:GetMouse()
+    local target = mouse.Hit and mouse.Hit.Position or (root.Position + root.CFrame.LookVector * 30)
+    abilityRequest:FireServer("TideBurst", target)
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.Q then castTideBurst() end
+end)
+</ProtectedString><bool name="Disabled">false</bool></Properties></Item></Item></Item><Item class="Lighting" referent="RBXab50062ecbac4dbb"><Properties><string name="Name">Lighting</string></Properties></Item></roblox>
